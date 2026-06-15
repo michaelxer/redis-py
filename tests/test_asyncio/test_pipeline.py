@@ -1,3 +1,4 @@
+import asyncio
 from unittest import mock
 
 import pytest
@@ -294,6 +295,32 @@ class TestPipeline:
             unwatch_command = await wait_for_command(r, m, "UNWATCH")
             assert unwatch_command is not None
             assert unwatch_command["command"] == "UNWATCH"
+
+    @pytest.mark.onlynoncluster
+    async def test_reset_releases_connection_on_cancel(self, r):
+        """Pipeline.reset() must release the pooled connection even when
+        asyncio.CancelledError is raised during UNWATCH read_response().
+        Regression test for https://github.com/redis/redis-py/issues/4121
+        """
+        async with r.pipeline() as pipe:
+            await pipe.watch("a")
+            assert pipe.watching
+            conn = pipe.connection
+            assert conn is not None
+
+            # Monkey-patch read_response to raise CancelledError
+            async def cancelling_read(*args, **kwargs):
+                raise asyncio.CancelledError()
+
+            conn.read_response = cancelling_read
+            try:
+                await pipe.reset()
+            except asyncio.CancelledError:
+                pass
+
+            # Connection must have been released back to the pool
+            assert pipe.connection is None
+            assert not pipe.watching
 
     @pytest.mark.onlynoncluster
     async def test_aclose_is_reset(self, r):

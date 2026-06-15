@@ -1682,24 +1682,29 @@ class Pipeline(Redis):  # lgtm [py/init-calls-subclass]
         self.scripts = set()
         # make sure to reset the connection state in the event that we were
         # watching something
-        if self.watching and self.connection:
-            try:
-                # call this manually since our unwatch or
-                # immediate_execute_command methods can call reset()
-                await self.connection.send_command("UNWATCH")
-                await self.connection.read_response()
-            except ConnectionError:
-                # disconnect will also remove any previous WATCHes
-                if self.connection:
-                    await self.connection.disconnect()
-        # clean up the other instance attributes
-        self.watching = False
-        self.explicit_transaction = False
-        # we can safely return the connection to the pool here since we're
-        # sure we're no longer WATCHing anything
-        if self.connection:
-            await self.connection_pool.release(self.connection)
-            self.connection = None
+        try:
+            if self.watching and self.connection:
+                try:
+                    # call this manually since our unwatch or
+                    # immediate_execute_command methods can call reset()
+                    await self.connection.send_command("UNWATCH")
+                    await self.connection.read_response()
+                except ConnectionError:
+                    # disconnect will also remove any previous WATCHes
+                    if self.connection:
+                        await self.connection.disconnect()
+            # clean up the other instance attributes
+            self.watching = False
+            self.explicit_transaction = False
+        finally:
+            # we can safely return the connection to the pool here since we're
+            # sure we're no longer WATCHing anything.  This must be in a
+            # finally block because asyncio.CancelledError raised during
+            # read_response() above would propagate out of reset() without
+            # releasing the connection back to the pool.
+            if self.connection:
+                await self.connection_pool.release(self.connection)
+                self.connection = None
 
     async def aclose(self) -> None:
         """Alias for reset(), a standard method name for cleanup"""
